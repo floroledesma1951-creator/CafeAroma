@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Café Aroma — Chatbot Final</title>
+<style>
+  body { font-family: "Poppins", sans-serif; background: url('https://images.unsplash.com/photo-1511920170033-f8396924c348?auto=format&fit=crop&w=1350&q=80') no-repeat center/cover; height:100vh; margin:0; display:flex; align-items:center; justify-content:center;}
+  .container { width:420px; height:680px; background:rgba(255,255,255,0.96); border-radius:16px; box-shadow:0 12px 30px rgba(0,0,0,0.25); display:flex; flex-direction:column; overflow:hidden; }
+  .header { background:linear-gradient(135deg,#6f3d1e,#b9773d); color:#fff; padding:14px; display:flex; align-items:center; gap:12px; font-weight:600;}
+  .header img{width:34px;height:34px;border-radius:6px;border:2px solid rgba(255,255,255,0.18)}
+  #chatlog { flex:1; padding:14px; overflow:auto; display:flex; flex-direction:column; gap:8px; background: rgba(255,255,255,0.6); }
+  .msg { max-width:82%; padding:10px 14px; border-radius:12px; line-height:1.4; word-break:break-word;}
+  .bot { align-self:flex-start; background:#efe0d1; box-shadow:0 2px 6px rgba(0,0,0,0.06);}
+  .user { align-self:flex-end; background:#d39a61; color:#fff; box-shadow:0 2px 6px rgba(0,0,0,0.06);}
+  .inputArea { display:flex; border-top:1px solid #eee; padding:8px; gap:8px; }
+  input[type="text"] { flex:1; padding:12px; border-radius:8px; border:1px solid #ddd; outline:none; font-size:15px; }
+  button { background:#6f3d1e; color:white; border:none; padding:10px 14px; border-radius:8px; cursor:pointer; font-weight:600 }
+  button:hover{background:#5a2d13}
+  .share { text-align:center; padding:8px; border-top:1px solid #eee; background:#faf6f2; }
+  .small { font-size:0.9em; color:#5b4636; }
+  code { background:#fff1e6; padding:2px 6px; border-radius:4px; }
+  a { color: inherit; text-decoration: none; }
+</style>
+</head>
+<body>
+  <div class="container" role="application" aria-label="Chatbot Café Aroma">
+    <div class="header">
+      <img src="https://cdn-icons-png.flaticon.com/512/924/924514.png" alt="logo café">
+      <div>☕ Café Aroma — Asistente</div>
+    </div>
+
+    <div id="chatlog" aria-live="polite"></div>
+
+    <div class="inputArea">
+      <input id="userInput" type="text" placeholder="Escribe aquí... (Enter para enviar)">
+      <button id="sendBtn">Enviar</button>
+    </div>
+
+    <div class="share">
+      <a id="shareLink" href="#" target="_blank">🔗 Compartir este chat</a>
+    </div>
+  </div>
+
+<script>
+/* ------------------------
+   Datos del menú y estado
+   ------------------------ */
+const MENU = {
+  cafes: [
+    { nombre: "Espresso", precio: 5000 },
+    { nombre: "Americano", precio: 6000 },
+    { nombre: "Latte", precio: 7000 },
+    { nombre: "Cappuccino", precio: 7500 }
+  ],
+  panes: [
+    { nombre: "Croissant", precio: 4000 },
+    { nombre: "Pan de queso", precio: 3500 },
+    { nombre: "Baguette", precio: 5000 },
+    { nombre: "Pan integral", precio: 3800 }
+  ],
+  postres: [
+    { nombre: "Cheesecake", precio: 8500 },
+    { nombre: "Brownie", precio: 8000 },
+    { nombre: "Galleta", precio: 3000 },
+    { nombre: "Cupcake", precio: 4500 }
+  ]
+};
+
+const INFO = {
+  horarios: "🕒 Abrimos: Lun-Vie 7:00–20:00 • Sáb-Dom 8:00–18:00",
+  ubicacion: "📍 Calle 123 #45-67, Medellín"
+};
+
+let userName = null;
+let cart = []; // {nombre, precio, cantidad}
+let expecting = null; // null | "ask_more" | "ask_what_more"
+let lastCategoryShown = null;
+
+/* ------------------------
+   Helpers UI
+   ------------------------ */
+const chatlog = document.getElementById("chatlog");
+const input = document.getElementById("userInput");
+const sendBtn = document.getElementById("sendBtn");
+const shareLink = document.getElementById("shareLink");
+
+function escapeHtml(unsafe){
+  return String(unsafe)
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;");
+}
+
+/**
+ * addMsg(text, who, isHtml)
+ * - text: string (if isHtml false, text will be escaped)
+ * - who: "bot" | "user"
+ * - isHtml: (optional) true if text contains HTML and shouldn't be escaped
+ */
+function addMsg(text, who="bot", isHtml=false){
+  const n = document.createElement("div");
+  n.className = "msg " + who;
+  if(who === "user"){
+    n.innerText = String(text);
+  } else {
+    n.innerHTML = isHtml ? text : escapeHtml(text);
+  }
+  chatlog.appendChild(n);
+  chatlog.scrollTop = chatlog.scrollHeight;
+}
+
+/* ------------------------
+   Texto / NLP helpers
+   ------------------------ */
+function normalize(s) {
+  return String(s||"")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g,"")
+    .trim();
+}
+
+// Levenshtein simple
+function levenshtein(a,b){
+  a = a || ""; b = b || "";
+  const m=a.length, n=b.length;
+  if(m===0) return n; if(n===0) return m;
+  const dp = Array(m+1).fill(null).map(()=>Array(n+1).fill(0));
+  for(let i=0;i<=m;i++) dp[i][0]=i;
+  for(let j=0;j<=n;j++) dp[0][j]=j;
+  for(let i=1;i<=m;i++){
+    for(let j=1;j<=n;j++){
+      const cost = a[i-1]===b[j-1]?0:1;
+      dp[i][j] = Math.min(dp[i-1][j]+1, dp[i][j-1]+1, dp[i-1][j-1]+cost);
+    }
+  }
+  return dp[m][n];
+}
+
+// detect affirmative/negative flexible
+function isAffirmative(text){
+  const t = normalize(text);
+  return /\b(si|sí|s|sip|claro|por supuesto|dale|ok|okey|va|vamos|si quiero|si,|si quiero)\b/.test(t);
+}
+function isNegative(text){
+  const t = normalize(text);
+  return /\b(no|nop|nah|nada|no gracias|nada mas|nada más|para|cancelar|no,|no gracias)\b/.test(t);
+}
+
+/* ------------------------
+   Búsqueda de producto tolerante
+   ------------------------ */
+function allItemsList(){
+  return [].concat(MENU.cafes, MENU.panes, MENU.postres);
+}
+
+function findBestMatch(raw){
+  const t = normalize(raw||"").replace(/\s+/g," ");
+  if(!t) return null;
+  // first try exact phrase / includes
+  for(const p of allItemsList()){
+    if(t.includes(normalize(p.nombre))) return {...p};
+  }
+  // try words all present
+  for(const p of allItemsList()){
+    const np = normalize(p.nombre);
+    const words = np.split(" ").filter(Boolean);
+    if(words.length && words.every(w=> t.includes(w))) return {...p};
+  }
+  // try starts-with / prefix of name (remove spaces)
+  for(const p of allItemsList()){
+    const compact = normalize(p.nombre).replace(/\s+/g,"");
+    if(compact.length>=3 && t.replace(/\s+/g,"").includes(compact.slice(0,3))) return {...p};
+  }
+  // try levenshtein token matching
+  const tokens = t.split(/\s+/).filter(Boolean);
+  if(tokens.length){
+    for(const p of allItemsList()){
+      const np = normalize(p.nombre);
+      for(const tok of tokens){
+        // compare token to product name full and to first 3 chars
+        if(Math.min(levenshtein(tok, np), levenshtein(tok, np.slice(0,3))) <= 2) return {...p};
+      }
+    }
+  }
+  return null;
+}
+
+/* detect category */
+function detectCategory(text){
+  const t = normalize(text);
+  if(/\b(cafe|cafes|café|cafeteria)\b/.test(t)) return "cafes";
+  if(/\b(pan|panes|bakery)\b/.test(t)) return "panes";
+  if(/\b(postre|postres|dulce|torta|pastel)\b/.test(t)) return "postres";
+  return null;
+}
+
+/* detect quantity at start like "2 latte" or "dos latte" */
+function parseQuantityAndProduct(text){
+  const t = normalize(text);
+  // numbers as digits
+  const mNum = t.match(/^(\d+)\s+(.+)/);
+  if(mNum) return { qty: parseInt(mNum[1],10), rest: mNum[2] };
+  // numbers as words (uno,dos,tres,cuatro,cinco)
+  const map = {uno:1,dos:2,tres:3,cuatro:4,cinco:5,seis:6,siete:7,ocho:8,nueve:9,diez:10};
+  const mWord = t.match(/^([a-z]+)\s+(.+)/);
+  if(mWord && map[mWord[1]]) return { qty: map[mWord[1]], rest: mWord[2] };
+  return { qty:1, rest: t };
+}
+
+/* ------------------------
+   Carrito y acciones
+   ------------------------ */
+function addToCart(item, qty=1){
+  const name = item.nombre;
+  const exist = cart.find(x => normalize(x.nombre)===normalize(name));
+  if(exist) exist.cantidad += qty;
+  else cart.push({ nombre: name, precio: item.precio, cantidad: qty });
+  addMsg(`🛒 Agregado: <strong>${item.nombre}</strong> x${qty} — $${(item.precio*qty).toLocaleString()}`, "bot", true);
+}
+
+function showSummary(){
+  if(cart.length===0){ addMsg("Tu pedido está vacío ☺️", "bot"); return; }
+  let html = "<strong>🧾 Resumen:</strong><br>";
+  let total=0;
+  for(const p of cart){
+    html += `• ${p.nombre} x${p.cantidad} — $${(p.precio*p.cantidad).toLocaleString()}<br>`;
+    total += p.precio*p.cantidad;
+  }
+  html += `<br><strong>Total: $${total.toLocaleString()}</strong><br><br>Responde <code>confirmar</code> para finalizar, <code>cancelar</code> para vaciar, o di <em>sí</em> para agregar más.`;
+  addMsg(html, "bot", true);
+  expecting = "ask_more";
+}
+
+function confirmOrder(){
+  if(cart.length===0){ addMsg("No tienes productos en el pedido. ¿Quieres ver el menú?", "bot"); return; }
+  const total = cart.reduce((s,p)=> s + p.precio*p.cantidad, 0);
+  addMsg(`✅ Pedido confirmado. Total a pagar: <strong>$${total.toLocaleString()}</strong>.<br>Gracias por tu compra ☕`, "bot", true);
+  cart = [];
+  expecting = null;
+  lastCategoryShown = null;
+}
+
+/* ------------------------
+   List category
+   ------------------------ */
+function listCategory(cat){
+  lastCategoryShown = cat;
+  const items = MENU[cat];
+  let html = `<strong>Opciones — ${cat}:</strong><br>`;
+  items.forEach((it,i)=> html += `(${i+1}) ${it.nombre} — $${it.precio}<br>`);
+  html += `<br>Escribe el nombre, o el número (ej: <code>2</code>), o bien la cantidad + nombre (ej: <code>2 latte</code>).`;
+  addMsg(html, "bot", true);
+}
+
+/* ------------------------
+   Procesador principal
+   ------------------------ */
+function processUser(raw){
+  const rawTrim = String(raw||"").trim();
+  if(!rawTrim) return;
+  // show user message escaped
+  addMsg(rawTrim, "user");
+
+  // 1) name stage
+  if(!userName){
+    // take first word as name
+    userName = rawTrim.split(/\s+/)[0];
+    userName = userName.charAt(0).toUpperCase() + userName.slice(1);
+    addMsg(`¡Encantado, <strong>${userName}</strong>! 😊 ¿Qué te gustaría hoy? Puedes decir <em>ver menú</em>, pedir por nombre o por categoría.`, "bot", true);
+    return;
+  }
+
+  const text = normalize(rawTrim);
+
+  // always-responses for horario/ubicación anywhere
+  if(/\b(horari|abren|cierran|a que hora|a qué hora)\b/.test(text)){
+    addMsg(INFO.horarios, "bot"); return;
+  }
+  if(/\b(ubicaci|donde|direccion|direcci)/.test(text)){
+    addMsg(INFO.ubicacion, "bot"); return;
+  }
+
+  // confirm/cancel/show
+  if(/\b(ver pedido|resumen|total|mostrar pedido)\b/.test(text)){
+    showSummary(); return;
+  }
+  if(/\b(confirmar|pagar|enviar pedido|listo)\b/.test(text)){
+    confirmOrder(); return;
+  }
+  if(/\b(cancelar|vaciar|borrar pedido)\b/.test(text)){
+    cart=[]; expecting=null; addMsg("🗑️ Pedido cancelado.", "bot"); return;
+  }
+
+  // If expecting answer to "Do you want more?"
+  if(expecting === "ask_more"){
+    // user may reply "si" or "no" or "si, un latte" or product name
+    if(isNegative(text)){
+      showSummary();
+      expecting = null;
+      return;
+    }
+    if(isAffirmative(text)){
+      // maybe the user said "si, latte" — try to detect product inside
+      const maybe = findBestMatch(text);
+      const { qty, rest } = parseQuantityAndProduct(text);
+      if(maybe && (qty>0)){
+        addToCart(maybe, qty);
+        // remain expecting ask_more
+        addMsg("¿Deseas algo más? (sí/no)", "bot");
+        return;
+      }
+      // just affirmative: ask what
+      expecting = "ask_what_more";
+      addMsg("Perfecto — ¿qué te gustaría agregar? (puedes decir 'latte', 'un brownie' o '2 croissant')", "bot");
+      return;
+    }
+    // maybe user typed directly product (without saying si)
+    const { qty, rest } = parseQuantityAndProduct(rawTrim);
+    const p = findBestMatch(rest);
+    if(p){
+      addToCart(p, qty);
+      addMsg("¿Deseas algo más? (sí/no)", "bot");
+      expecting = "ask_more";
+      return;
+    }
+    addMsg("No entendí. Responde 'sí' para agregar, 'no' para finalizar, o escribe el producto (ej.: 'latte' o '2 latte').", "bot");
+    return;
+  }
+
+  // If expecting what more the user wants
+  if(expecting === "ask_what_more"){
+    const { qty, rest } = parseQuantityAndProduct(rawTrim);
+    const p = findBestMatch(rest);
+    if(p){
+      addToCart(p, qty);
+      addMsg("¿Deseas algo más? (sí/no)", "bot");
+      expecting = "ask_more";
+      return;
+    }
+    const cat = detectCategory(text);
+    if(cat){
+      listCategory(cat);
+      return;
+    }
+    addMsg("No entendí. Dime el producto por nombre (ej.: 'latte') o di una categoría ('café', 'pan').", "bot");
+    return;
+  }
+
+  // Normal flow (no expectation)
+  // If user sends a single number and lastCategoryShown present
+  const onlyNum = text.match(/^(\d{1,2})$/);
+  if(onlyNum && lastCategoryShown){
+    const idx = parseInt(onlyNum[1],10)-1;
+    const items = MENU[lastCategoryShown];
+    if(idx>=0 && idx<items.length){
+      addToCart(items[idx], 1);
+      lastCategoryShown = null;
+      expecting = "ask_more";
+      addMsg("¿Deseas algo más? (sí/no)", "bot");
+      return;
+    }
+  }
+
+  // if user asks menu or category
+  if(/\b(menu|menú|opciones|mostrar|ver|tienes)\b/.test(text)){
+    // show full menu with prices
+    let html = `<strong>📋 Menú — ${userName}</strong><br><br>`;
+    html += `<b>Cafés ☕</b><br>` + MENU.cafes.map(it=>`${it.nombre} — $${it.precio}`).join("<br>") + "<br><br>";
+    html += `<b>Panes 🥐</b><br>` + MENU.panes.map(it=>`${it.nombre} — $${it.precio}`).join("<br>") + "<br><br>";
+    html += `<b>Postres 🍰</b><br>` + MENU.postres.map(it=>`${it.nombre} — $${it.precio}`).join("<br>");
+    addMsg(html, "bot", true);
+    return;
+  }
+
+  // check for category words alone
+  const cat = detectCategory(text);
+  if(cat){ listCategory(cat); return; }
+
+  // try detect quantity + product or product directly
+  const { qty, rest } = parseQuantityAndProduct(rawTrim);
+  const best = findBestMatch(rest);
+  if(best){
+    addToCart(best, qty);
+    expecting = "ask_more";
+    addMsg("¿Deseas algo más? (sí/no)", "bot");
+    return;
+  }
+
+  // price query: "precio latte" or "cuanto cuesta latte"
+  if(/\b(precio|cuesta|vale|cuanto)\b/.test(text)){
+    const b = findBestMatch(text);
+    if(b){ addMsg(`${b.nombre} cuesta $${b.precio}`, "bot"); return; }
+    addMsg("¿De qué producto quieres saber el precio? (ej.: 'precio latte')", "bot"); return;
+  }
+
+  // confirmation shortcuts
+  if(isAffirmative(text)){
+    expecting = "ask_what_more";
+    addMsg("Perfecto — ¿qué te gustaría agregar?", "bot");
+    return;
+  }
+  if(isNegative(text)){
+    addMsg("Ok — si necesitas algo más me escribes. ☕", "bot"); return;
+  }
+
+  // fallback
+  addMsg("Lo siento, no entendí. Puedes pedir algo (ej.: 'latte', '2 brownie'), preguntar 'ver menú', 'ubicación' o 'horarios'.", "bot");
+}
+
+/* ------------------------
+   Event handlers
+   ------------------------ */
+sendBtn.addEventListener("click", ()=> {
+  const val = input.value;
+  if(!val.trim()) return;
+  processUser(val);
+  input.value = "";
+  input.focus();
+});
+
+input.addEventListener("keydown", e=>{
+  if(e.key === "Enter"){
+    e.preventDefault();
+    const val = input.value;
+    if(!val.trim()) return;
+    processUser(val);
+    input.value = "";
+  }
+});
+
+// initial greeting
+addMsg("<strong>¡Hola! 👋 Soy el asistente de <em>Café Aroma</em>. ¿Cómo te llamas?</strong>", "bot", true);
+
+// share link
+shareLink.href = window.location.href;
+</script>
+</body>
+</html>
